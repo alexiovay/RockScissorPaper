@@ -1,103 +1,103 @@
-import React, { useEffect, useState } from 'react';
-import './Leaderboard.css';
-import { API_BASE_URL } from '../config';
+import { useEffect, useState } from 'react';
+import type { Leaderboard as LeaderboardData, Period } from '../../shared/protocol';
+import { api } from '../lib/api';
+import { flagOf } from '../lib/browser';
+import { Tabs } from './Tabs';
 
-interface LeaderboardEntry {
-  username: string;
-  country: string;
-  wins: number;
-  losses: number;
-  draws: number;
-  score: number;
-}
+const PERIOD_TABS: readonly { id: Period; label: string }[] = [
+  { id: 'day', label: 'Today' },
+  { id: 'week', label: '7 days' },
+  { id: 'month', label: '30 days' },
+  { id: 'all', label: 'All time' },
+];
 
-interface LeaderboardData {
-  daily: LeaderboardEntry[];
-  weekly: LeaderboardEntry[];
-  monthly: LeaderboardEntry[];
-  allTime: LeaderboardEntry[];
-}
+const REFRESH_MS = 15_000;
+const SKELETON_ROWS = 5;
 
-type TabType = 'daily' | 'weekly' | 'monthly' | 'allTime';
-
-// Simple helper to convert country code to flag emoji
-const getFlagEmoji = (countryCode: string) => {
-  if (!countryCode || countryCode === 'Unknown' || countryCode.length !== 2) return '🏳️';
-  const codePoints = countryCode
-    .toUpperCase()
-    .split('')
-    .map(char =>  127397 + char.charCodeAt(0));
-  return String.fromCodePoint(...codePoints);
-};
-
-const Leaderboard: React.FC = () => {
+export function Leaderboard() {
+  const [period, setPeriod] = useState<Period>('week');
   const [data, setData] = useState<LeaderboardData | null>(null);
-  const [activeTab, setActiveTab] = useState<TabType>('allTime');
+  const [unavailable, setUnavailable] = useState(false);
 
   useEffect(() => {
-    const fetchLeaderboard = async () => {
+    let controller: AbortController | undefined;
+
+    const load = async () => {
+      // A hidden tab does not need fresh numbers; it refreshes when it comes back.
+      if (document.visibilityState !== 'visible') return;
+      controller?.abort();
+      controller = new AbortController();
       try {
-        const res = await fetch(`${API_BASE_URL}/api/leaderboard`);
-        if (res.ok) {
-          const json = await res.json();
-          setData(json);
-        }
-      } catch (e) {
-        console.error('Failed to fetch leaderboard', e);
+        setData(await api.leaderboard(controller.signal));
+        setUnavailable(false);
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) setUnavailable(true);
       }
     };
 
-    fetchLeaderboard();
-    const interval = setInterval(fetchLeaderboard, 10000); // refresh every 10 seconds
-    return () => clearInterval(interval);
+    const refresh = () => void load();
+    refresh();
+    const timer = setInterval(refresh, REFRESH_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      controller?.abort();
+    };
   }, []);
 
-  if (!data) return <div className="leaderboard">Loading Leaderboard...</div>;
-
-  const currentData = data[activeTab];
+  const rows = data?.[period];
 
   return (
-    <div className="leaderboard">
-      <h2>Leaderboard</h2>
-      <div className="leaderboard-tabs">
-        <button className={activeTab === 'daily' ? 'active' : ''} onClick={() => setActiveTab('daily')}>Daily</button>
-        <button className={activeTab === 'weekly' ? 'active' : ''} onClick={() => setActiveTab('weekly')}>Weekly</button>
-        <button className={activeTab === 'monthly' ? 'active' : ''} onClick={() => setActiveTab('monthly')}>Monthly</button>
-        <button className={activeTab === 'allTime' ? 'active' : ''} onClick={() => setActiveTab('allTime')}>All-Time</button>
-      </div>
+    <section className="leaderboard" aria-labelledby="leaderboard-title">
+      <h2 id="leaderboard-title">Online leaderboard</h2>
+      <Tabs label="Period" tabs={PERIOD_TABS} selected={period} onSelect={setPeriod} panelId="leaderboard-panel" />
 
-      <table className="leaderboard-table">
-        <thead>
-          <tr>
-            <th>Rank</th>
-            <th>Player</th>
-            <th>Wins</th>
-            <th>Draws</th>
-            <th>Score</th>
-          </tr>
-        </thead>
-        <tbody>
-          {currentData.length === 0 ? (
-            <tr>
-              <td colSpan={5}>No games played yet!</td>
-            </tr>
-          ) : (
-            currentData.map((entry, index) => (
-              <tr key={entry.username}>
-                <td>#{index + 1}</td>
-                <td>
-                  <span className="flag">{getFlagEmoji(entry.country)}</span> {entry.username}
-                </td>
-                <td>{entry.wins}</td>
-                <td>{entry.draws}</td>
-                <td>{entry.score}</td>
+      <div id="leaderboard-panel" role="tabpanel">
+        {unavailable && !data ? (
+          <p className="hint">The leaderboard is offline right now.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">Player</th>
+                <th scope="col">W</th>
+                <th scope="col">D</th>
+                <th scope="col">L</th>
+                <th scope="col">Points</th>
               </tr>
-            ))
-          )}
-        </tbody>
-      </table>
-    </div>
+            </thead>
+            <tbody aria-busy={rows === undefined}>
+              {rows === undefined &&
+                Array.from({ length: SKELETON_ROWS }, (_, index) => (
+                  <tr key={index} className="skeleton" aria-hidden="true">
+                    <td colSpan={6}>&nbsp;</td>
+                  </tr>
+                ))}
+              {rows?.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="hint">
+                    No online games in this period yet.
+                  </td>
+                </tr>
+              )}
+              {rows?.map((row, index) => (
+                <tr key={row.name}>
+                  <td>{index + 1}</td>
+                  <td>
+                    {row.country && <span className="flag">{flagOf(row.country)}</span>} {row.name}
+                  </td>
+                  <td>{row.wins}</td>
+                  <td>{row.draws}</td>
+                  <td>{row.losses}</td>
+                  <td>{row.points}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </section>
   );
-};
-
-export default Leaderboard;
+}
